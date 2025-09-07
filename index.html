@@ -1,0 +1,126 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Horticulture Live Map</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <style>
+    html,body,#map { height:100%; margin:0; padding:0; }
+    #topbar { position:absolute; left:10px; top:10px; z-index:1000;
+              background:white; padding:6px; border-radius:4px;
+              box-shadow:0 2px 6px rgba(0,0,0,0.2); }
+    #legend { position:absolute; right:10px; top:10px; z-index:1000;
+              background:white; padding:8px; border-radius:4px; font-size:14px; }
+  </style>
+</head>
+<body>
+  <div id="topbar">
+    <button id="refresh">Refresh Data</button>
+    <span id="statusText"></span>
+  </div>
+  <div id="legend">
+    <div><span style="display:inline-block;width:14px;height:14px;background:#28a745;margin-right:6px"></span>Cut</div>
+    <div><span style="display:inline-block;width:14px;height:14px;background:#ffc107;margin-right:6px"></span>Pending</div>
+    <div><span style="display:inline-block;width:14px;height:14px;background:#dc3545;margin-right:6px"></span>Overdue</div>
+  </div>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+
+  <script>
+  // ---------- CONFIG ----------
+  const BACKGROUND_IMAGE = 'pata_plant_bg.png';          // uploaded PNG on GitHub Pages
+  // REPLACE these bounds with the values you get from QGIS (ymin,xmin) and (ymax,xmax)
+  // Example placeholder: IMAGE_BOUNDS = [[23.4512,85.2923],[23.4625,85.3125]];
+  const IMAGE_BOUNDS = [[ /* yMin (south) */ , /* xMin (west) */ ], [ /* yMax (north) */ , /* xMax (east) */ ]];
+
+  const GEOJSON_URL = 'horticulture_area01.geojson';
+  const SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRu5rX-_vr2hc9xLGhITbjwdPq_Jq-ijFRWE-vqmcXkpiTNCmaOr3Mg6xCad211bnrqgIvvNmenU2pQ/pub?gid=0&single=true&output=csv';
+  // ----------------------------
+
+  // Create the map
+  const map = L.map('map', {zoomControl: true});
+  // Add the image overlay first, then fit to it:
+  const imageOverlay = L.imageOverlay(BACKGROUND_IMAGE, IMAGE_BOUNDS, {opacity: 1.0}).addTo(map);
+  map.fitBounds(IMAGE_BOUNDS);
+
+  // Optional: don't add OSM basemap (we're using the image as background).
+  // If you still want OSM underneath, uncomment the next lines:
+  // L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  //   maxZoom: 22, attribution: '© OpenStreetMap contributors'
+  // }).addTo(map);
+
+  function getColor(status){
+    if(!status) return '#6c757d';
+    const s = status.toString().trim().toLowerCase();
+    if(s === 'cut') return '#28a745';
+    if(s === 'pending') return '#ffc107';
+    if(s === 'overdue') return '#dc3545';
+    return '#6c757d';
+  }
+
+  let geoLayer = null;
+  let statusById = {};
+
+  async function loadData(){
+    document.getElementById('statusText').textContent = ' Loading...';
+    statusById = {};
+
+    // Load Google Sheet CSV (PapaParse)
+    await new Promise((resolve) => {
+      Papa.parse(SHEET_CSV_URL, {
+        download: true, header: true, skipEmptyLines: true,
+        complete: function(results){
+          results.data.forEach(row=>{
+            // your sheet uses Area_Id as column name
+            const id = (row.Area_Id || row.Area_ID || row.AreaId || row.area_id || '').toString().trim();
+            const st = (row.Status || row.status || '').toString().trim();
+            if(id) statusById[id] = st;
+          });
+          resolve();
+        },
+        error: function(){ resolve(); }
+      });
+    });
+
+    // Load GeoJSON polygons and style according to statusById
+    try {
+      const res = await fetch(GEOJSON_URL);
+      if(!res.ok) throw new Error('GeoJSON not found');
+      const geojson = await res.json();
+
+      if(geoLayer) map.removeLayer(geoLayer);
+      geoLayer = L.geoJSON(geojson, {
+        style: f => {
+          const id = (f.properties.Area_Id || f.properties.area_id || f.properties.Area_ID || f.properties.ID || '').toString().trim();
+          const st = statusById[id] || '';
+          return { color:'#333', weight:1, fillColor: getColor(st), fillOpacity:0.7 };
+        },
+        onEachFeature: (f, layer) => {
+          const id = (f.properties.Area_Id || f.properties.area_id || f.properties.Area_ID || '').toString().trim();
+          const nm = f.properties.Name || f.properties.name || id;
+          const st = statusById[id] || 'Unknown';
+          layer.bindPopup(`<strong>${nm}</strong><br>ID: ${id}<br>Status: ${st}`);
+        }
+      }).addTo(map);
+
+      // ensure map view still fits image/polygons
+      map.fitBounds(IMAGE_BOUNDS);
+
+    } catch(err) {
+      console.error(err);
+      document.getElementById('statusText').textContent = ' Error loading GeoJSON';
+      return;
+    }
+
+    document.getElementById('statusText').textContent = ' Data loaded';
+  }
+
+  document.getElementById('refresh').addEventListener('click', loadData);
+  // initial load
+  loadData();
+  </script>
+</body>
+</html>
